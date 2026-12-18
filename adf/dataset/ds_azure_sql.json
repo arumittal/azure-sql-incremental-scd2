@@ -1,0 +1,12 @@
+{
+    "name": "ds_azure_sql",
+    "properties": {
+        "description": "Generic Azure SQL dataset. No table is set: every activity that uses it sends its own query.",
+        "linkedServiceName": { "referenceName": "ls_azure_sql", "type": "LinkedServiceReference" },
+        "annotations": [],
+        "type": "AzureSqlTable",
+        "schema": [],
+        "typeProperties": {}
+    },
+    "type": "Microsoft.DataFactory/factories/datasets"
+}

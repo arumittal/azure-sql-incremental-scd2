@@ -1,0 +1,24 @@
+{
+    "name": "ds_adls_parquet",
+    "properties": {
+        "description": "One Parquet file in the landing container. Folder and file name are passed in by the pipeline.",
+        "linkedServiceName": { "referenceName": "ls_adls", "type": "LinkedServiceReference" },
+        "parameters": {
+            "folder_path": { "type": "string" },
+            "file_name": { "type": "string" }
+        },
+        "annotations": [],
+        "type": "Parquet",
+        "typeProperties": {
+            "location": {
+                "type": "AzureBlobFSLocation",
+                "fileName": { "value": "@dataset().file_name", "type": "Expression" },
+                "folderPath": { "value": "@dataset().folder_path", "type": "Expression" },
+                "fileSystem": "landing"
+            },
+            "compressionCodec": "snappy"
+        },
+        "schema": []
+    },
+    "type": "Microsoft.DataFactory/factories/datasets"
+}

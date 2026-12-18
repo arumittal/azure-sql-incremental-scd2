@@ -1,0 +1,16 @@
+{
+    "name": "ls_azure_sql",
+    "properties": {
+        "description": "Azure SQL source database. ADF signs in with its system-assigned managed identity (no password).",
+        "annotations": [],
+        "type": "AzureSqlDatabase",
+        "typeProperties": {
+            "server": "<your-sql-server>.database.windows.net",
+            "database": "sqldb-retail-src",
+            "encrypt": "mandatory",
+            "trustServerCertificate": false,
+            "authenticationType": "SystemAssignedManagedIdentity"
+        }
+    },
+    "type": "Microsoft.DataFactory/factories/linkedservices"
+}

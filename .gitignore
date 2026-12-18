@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.pyc
+
+# Local Spark output
+spark-warehouse/
+metastore_db/
+derby.log
+
+# Data files never go to GitHub
+*.csv
+*.parquet
+data/
+
+# Mac
+.DS_Store

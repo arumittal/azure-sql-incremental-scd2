@@ -1,0 +1,161 @@
+{
+    "name": "pl_incremental_sales",
+    "properties": {
+        "description": "Metadata-driven incremental load: for every active table in etl.pipeline_config, copy only rows changed since the last watermark from Azure SQL to ADLS (Parquet), move the watermark, then run the Databricks job.",
+        "activities": [
+            {
+                "name": "LookupConfig",
+                "description": "Read the list of tables to load.",
+                "type": "Lookup",
+                "dependsOn": [],
+                "policy": { "timeout": "0.00:10:00", "retry": 1, "retryIntervalInSeconds": 60 },
+                "typeProperties": {
+                    "source": {
+                        "type": "AzureSqlSource",
+                        "sqlReaderQuery": "SELECT table_name, schema_name, watermark_column FROM etl.pipeline_config WHERE is_active = 1",
+                        "queryTimeout": "00:05:00"
+                    },
+                    "dataset": { "referenceName": "ds_azure_sql", "type": "DatasetReference" },
+                    "firstRowOnly": false
+                }
+            },
+            {
+                "name": "ForEachTable",
+                "description": "Run the same steps for every table from the config (up to 4 tables at the same time).",
+                "type": "ForEach",
+                "dependsOn": [
+                    { "activity": "LookupConfig", "dependencyConditions": [ "Succeeded" ] }
+                ],
+                "typeProperties": {
+                    "items": { "value": "@activity('LookupConfig').output.value", "type": "Expression" },
+                    "isSequential": false,
+                    "batchCount": 4,
+                    "activities": [
+                        {
+                            "name": "GetOldWatermark",
+                            "description": "How far this table was loaded last time.",
+                            "type": "Lookup",
+                            "dependsOn": [],
+                            "policy": { "timeout": "0.00:10:00", "retry": 1, "retryIntervalInSeconds": 60 },
+                            "typeProperties": {
+                                "source": {
+                                    "type": "AzureSqlSource",
+                                    "sqlReaderQuery": {
+                                        "value": "SELECT CONVERT(VARCHAR(30), last_watermark, 126) AS wm FROM etl.watermark WHERE table_name = '@{item().table_name}'",
+                                        "type": "Expression"
+                                    }
+                                },
+                                "dataset": { "referenceName": "ds_azure_sql", "type": "DatasetReference" },
+                                "firstRowOnly": true
+                            }
+                        },
+                        {
+                            "name": "GetNewWatermark",
+                            "description": "The newest change in the table right now. Taken BEFORE the copy, so rows changed during the copy are picked up next run.",
+                            "type": "Lookup",
+                            "dependsOn": [],
+                            "policy": { "timeout": "0.00:10:00", "retry": 1, "retryIntervalInSeconds": 60 },
+                            "typeProperties": {
+                                "source": {
+                                    "type": "AzureSqlSource",
+                                    "sqlReaderQuery": {
+                                        "value": "SELECT CONVERT(VARCHAR(30), COALESCE(MAX(@{item().watermark_column}), CAST('1900-01-01' AS DATETIME2(3))), 126) AS wm FROM @{item().schema_name}.@{item().table_name}",
+                                        "type": "Expression"
+                                    }
+                                },
+                                "dataset": { "referenceName": "ds_azure_sql", "type": "DatasetReference" },
+                                "firstRowOnly": true
+                            }
+                        },
+                        {
+                            "name": "IfTableChanged",
+                            "description": "Skip the copy when nothing changed since last time.",
+                            "type": "IfCondition",
+                            "dependsOn": [
+                                { "activity": "GetOldWatermark", "dependencyConditions": [ "Succeeded" ] },
+                                { "activity": "GetNewWatermark", "dependencyConditions": [ "Succeeded" ] }
+                            ],
+                            "typeProperties": {
+                                "expression": {
+                                    "value": "@not(equals(activity('GetOldWatermark').output.firstRow.wm, activity('GetNewWatermark').output.firstRow.wm))",
+                                    "type": "Expression"
+                                },
+                                "ifTrueActivities": [
+                                    {
+                                        "name": "CopyChangedRows",
+                                        "description": "Copy rows with old watermark < updated_at <= new watermark into one Parquet file.",
+                                        "type": "Copy",
+                                        "dependsOn": [],
+                                        "policy": { "timeout": "0.01:00:00", "retry": 1, "retryIntervalInSeconds": 120 },
+                                        "typeProperties": {
+                                            "source": {
+                                                "type": "AzureSqlSource",
+                                                "sqlReaderQuery": {
+                                                    "value": "SELECT * FROM @{item().schema_name}.@{item().table_name} WHERE @{item().watermark_column} > CONVERT(DATETIME2(3), '@{activity('GetOldWatermark').output.firstRow.wm}', 126) AND @{item().watermark_column} <= CONVERT(DATETIME2(3), '@{activity('GetNewWatermark').output.firstRow.wm}', 126)",
+                                                    "type": "Expression"
+                                                },
+                                                "queryTimeout": "02:00:00"
+                                            },
+                                            "sink": {
+                                                "type": "ParquetSink",
+                                                "storeSettings": { "type": "AzureBlobFSWriteSettings" },
+                                                "formatSettings": { "type": "ParquetWriteSettings" }
+                                            },
+                                            "enableStaging": false
+                                        },
+                                        "inputs": [
+                                            { "referenceName": "ds_azure_sql", "type": "DatasetReference" }
+                                        ],
+                                        "outputs": [
+                                            {
+                                                "referenceName": "ds_adls_parquet",
+                                                "type": "DatasetReference",
+                                                "parameters": {
+                                                    "folder_path": { "value": "incremental/@{item().table_name}", "type": "Expression" },
+                                                    "file_name": { "value": "@{item().table_name}_@{pipeline().RunId}.parquet", "type": "Expression" }
+                                                }
+                                            }
+                                        ]
+                                    },
+                                    {
+                                        "name": "UpdateWatermark",
+                                        "description": "Move the watermark forward, only after the copy succeeded.",
+                                        "type": "SqlServerStoredProcedure",
+                                        "dependsOn": [
+                                            { "activity": "CopyChangedRows", "dependencyConditions": [ "Succeeded" ] }
+                                        ],
+                                        "policy": { "timeout": "0.00:10:00", "retry": 1, "retryIntervalInSeconds": 60 },
+                                        "typeProperties": {
+                                            "storedProcedureName": "[etl].[usp_update_watermark]",
+                                            "storedProcedureParameters": {
+                                                "table_name": { "value": { "value": "@{item().table_name}", "type": "Expression" }, "type": "String" },
+                                                "new_watermark": { "value": { "value": "@{activity('GetNewWatermark').output.firstRow.wm}", "type": "Expression" }, "type": "String" },
+                                                "run_id": { "value": { "value": "@{pipeline().RunId}", "type": "Expression" }, "type": "String" }
+                                            }
+                                        },
+                                        "linkedServiceName": { "referenceName": "ls_azure_sql", "type": "LinkedServiceReference" }
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "name": "RunDatabricksJob",
+                "description": "Process the new files: bronze -> silver MERGE -> SCD2 -> gold -> checks.",
+                "type": "DatabricksJob",
+                "dependsOn": [
+                    { "activity": "ForEachTable", "dependencyConditions": [ "Succeeded" ] }
+                ],
+                "policy": { "timeout": "0.01:00:00", "retry": 1, "retryIntervalInSeconds": 120 },
+                "typeProperties": {
+                    "jobId": { "value": "<DATABRICKS_JOB_ID>", "type": "Expression" }
+                },
+                "linkedServiceName": { "referenceName": "ls_databricks", "type": "LinkedServiceReference" }
+            }
+        ],
+        "annotations": []
+    },
+    "type": "Microsoft.DataFactory/factories/pipelines"
+}

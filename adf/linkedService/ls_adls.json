@@ -1,0 +1,12 @@
+{
+    "name": "ls_adls",
+    "properties": {
+        "description": "ADLS Gen2 data lake. No key is stored: ADF uses its managed identity, which has the Storage Blob Data Contributor role on the storage account.",
+        "annotations": [],
+        "type": "AzureBlobFS",
+        "typeProperties": {
+            "url": "https://<your-storage-account>.dfs.core.windows.net/"
+        }
+    },
+    "type": "Microsoft.DataFactory/factories/linkedservices"
+}
